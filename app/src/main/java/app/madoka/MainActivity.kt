@@ -47,6 +47,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import io.github.yuroyami.libmpv.addStreamProtocol
+import io.github.yuroyami.libmpv.stream.ContentResolverStreamProvider
+import io.github.yuroyami.libmpv.view.MpvOptions
+import io.github.yuroyami.libmpv.view.MpvView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -138,7 +142,7 @@ private fun MadokaRoot() {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val item = withContext(Dispatchers.IO) { readVideoMetadata(context, uri) }
+            val item = readVideoMetadata(context, uri)
             videos = (videos.filterNot { it.uri == uri } + item)
             selected = item
         }
@@ -390,6 +394,8 @@ private fun MadokaPlayer(
     
     var showSpeed by remember { mutableStateOf(false) }
     var showVolume by remember { mutableStateOf(false) }
+    var engine by remember(video.uri) { mutableStateOf("Media3") }
+    var mpvView by remember(video.uri) { mutableStateOf<MpvView?>(null) }
     var backdrop by remember(video.uri) { mutableStateOf<Bitmap?>(null) }
     val player = remember(video.uri) {
         ExoPlayer.Builder(context).build().apply {
@@ -415,6 +421,32 @@ private fun MadokaPlayer(
     LaunchedEffect(keepScreenOn) {
         if (keepScreenOn) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    LaunchedEffect(engine) {
+        player.playWhenReady = engine == "Media3"
+        if (engine == "mpv") player.pause()
+    }
+    LaunchedEffect(engine, speed, mpvView) {
+        if (engine == "mpv") mpvView?.speed = speed.toDouble()
+    }
+    LaunchedEffect(engine, audioBoost, mpvView) {
+        if (engine == "mpv") mpvView?.volume = audioBoost.toDouble() * 100.0
+    }
+    LaunchedEffect(mpvView, engine, video.uri) {
+        val view = mpvView
+        if (engine == "mpv" && view != null) {
+            runCatching {
+                val prepared = withContext(Dispatchers.IO) { view.prepare(MpvOptions()) }
+                view.attach(prepared)
+                view.mpv?.addStreamProtocol("content", ContentResolverStreamProvider(context))
+                view.playFile(video.uri.toString())
+                view.speed = speed.toDouble()
+                view.volume = audioBoost.toDouble() * 100.0
+            }
+        }
+    }
+    DisposableEffect(mpvView) {
+        onDispose { mpvView?.destroy() }
     }
     DisposableEffect(player) {
         onDispose {
@@ -459,22 +491,49 @@ private fun MadokaPlayer(
                 Text(video.name, Modifier.weight(1f), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                 IconButton(onClick = { showSpeed = true }) { Icon(Icons.Rounded.Speed, "Kecepatan", tint = MadokaOrange) }
             }
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        this.player = player
-                        useController = true
-                        setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
-                        setControllerAutoShow(true)
-                    }
-                },
-                update = { it.player = player },
-                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-            )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf("Media3", "mpv").forEach { option ->
+                    FilterChip(
+                        selected = engine == option,
+                        onClick = { engine = option },
+                        label = { Text(option) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MadokaOrange,
+                            selectedLabelColor = Color.Black
+                        )
+                    )
+                }
+                if (engine == "mpv") {
+                    Text("FFmpeg · libass", color = Color.Gray, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterVertically))
+                }
+            }
+            if (engine == "Media3") {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = player
+                            useController = true
+                            setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                            setControllerAutoShow(true)
+                        }
+                    },
+                    update = { it.player = player },
+                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                )
+            } else {
+                AndroidView(
+                    factory = { ctx -> MpvView(ctx).also { mpvView = it } },
+                    update = { if (mpvView !== it) mpvView = it },
+                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)
+                )
+            }
             Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(video.name, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text("Media3  ·  ${speed}×", color = Color.Gray, fontSize = 12.sp)
+                    Text("${engine}  ·  ${speed}×", color = Color.Gray, fontSize = 12.sp)
                 }
                 IconButton(onClick = { showVolume = true }) {
                     Icon(Icons.Rounded.VolumeUp, "Audio boost", tint = MadokaOrange)
@@ -494,6 +553,7 @@ private fun MadokaPlayer(
                         TextButton(onClick = {
                             speed = value
                             player.playbackParameters = PlaybackParameters(value)
+                            mpvView?.speed = value.toDouble()
                             showSpeed = false
                         }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (speed == value) "✓  ${value}×" else "${value}×", color = if (speed == value) MadokaOrange else Color.White)
@@ -516,6 +576,7 @@ private fun MadokaPlayer(
                         onValueChange = {
                             audioBoost = it
                             loudness?.setTargetGain(((it - 1f) * 600f).toInt())
+                            if (engine == "mpv") mpvView?.volume = it.toDouble() * 100.0
                         },
                         valueRange = 0f..2f,
                         colors = SliderDefaults.colors(thumbColor = MadokaOrange, activeTrackColor = MadokaOrange)
