@@ -510,7 +510,7 @@ private fun MadokaPlayer(
             title = { Text("Audio boost") },
             text = {
                 Column {
-                    Text("${(volumeBoost * 100).toInt()}%", color = Color.Gray)
+                    Text("${(audioBoost * 100).toInt()}%", color = Color.Gray)
                     Slider(
                         value = audioBoost,
                         onValueChange = {
