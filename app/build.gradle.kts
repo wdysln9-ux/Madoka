@@ -6,7 +6,7 @@ plugins {
 android {
     namespace = "app.madoka"
     compileSdk = 36
-    defaultConfig { applicationId = "app.madoka"; minSdk = 23; targetSdk = 36; versionCode = 1; versionName = "1.0.0" }
+    defaultConfig { applicationId = "app.madoka"; minSdk = 26; targetSdk = 36; versionCode = 1; versionName = "1.0.0" }
     splits { abi { isEnable = true; reset(); include("armeabi-v7a", "arm64-v8a"); isUniversalApk = false } }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -22,6 +22,6 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
-    implementation("io.github.yuroyami:libmpv-kmp-view:0.4.0")
+    implementation("dev.jdtech.mpv:libmpv:1.1.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
