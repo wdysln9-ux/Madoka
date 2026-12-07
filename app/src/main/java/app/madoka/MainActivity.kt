@@ -378,6 +378,9 @@ private fun MadokaSettings(
             Spacer(Modifier.height(20.dp))
             Text("Tentang Madoka", color = MadokaOrange, fontWeight = FontWeight.SemiBold)
             Text("Madoka 1.0.0 · Pemutar video Android", color = Color.Gray, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp))
+            TextButton(onClick = { showLegal = true }) {
+                Text("Lisensi dan pemberitahuan hukum", color = MadokaOrange)
+            }
         }
     }
     if (showLegal) {
