@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['**/*.kt', '**/*.kts', '**.kt', '**.kts', 'app/src/**', 'gradle.properties', 'README.md', '.github/workflows/android.yml']
+    paths: ['**/*.kt', '**/*.kts', '**.kt', '**.kts', 'app/src/**', 'gradle.properties', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.github/workflows/android.yml']
 permissions:
   contents: read
 jobs:
