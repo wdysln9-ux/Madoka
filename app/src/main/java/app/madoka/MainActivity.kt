@@ -1,12 +1,17 @@
 package app.madoka
 
 import android.Manifest
+import android.app.Activity
 import android.content.ContentUris
+import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -14,20 +19,22 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,15 +43,28 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val MadokaOrange = Color(0xFFF47521)
 private val MadokaBackground = Color(0xFF101010)
 private val MadokaSurface = Color(0xFF1D1D1D)
-private fun videoPermission() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_EXTERNAL_STORAGE
+private const val PREFS = "madoka_settings"
 
-data class MadokaVideo(val uri: Uri, val name: String, val duration: Long, val size: Long)
+private fun videoPermission(): String =
+    if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO
+    else Manifest.permission.READ_EXTERNAL_STORAGE
+
+data class MadokaVideo(
+    val uri: Uri,
+    val name: String,
+    val duration: Long,
+    val size: Long,
+    val dateAdded: Long = 0L
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,22 +79,50 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MadokaRoot() {
     val context = LocalContext.current
-    var allowed by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, videoPermission()) == PackageManager.PERMISSION_GRANTED) }
+    val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    var allowed by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, videoPermission()) == PackageManager.PERMISSION_GRANTED)
+    }
     var videos by remember { mutableStateOf(emptyList<MadokaVideo>()) }
     var selected by remember { mutableStateOf<MadokaVideo?>(null) }
+    var showSettings by remember { mutableStateOf(false) }
+    var search by remember { mutableStateOf("") }
+    var gridMode by remember { mutableStateOf(prefs.getBoolean("grid", true)) }
+    var sortNewest by remember { mutableStateOf(prefs.getBoolean("newest", true)) }
+    var cinematic by remember { mutableStateOf(prefs.getBoolean("cinematic", true)) }
+    var blurAmount by remember { mutableFloatStateOf(prefs.getFloat("blur", 24f)) }
+    var keepScreenOn by remember { mutableStateOf(prefs.getBoolean("keep_screen", true)) }
 
     fun scanVideos() {
         val found = mutableListOf<MadokaVideo>()
         val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        val columns = arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION, MediaStore.Video.Media.SIZE)
-        context.contentResolver.query(collection, columns, null, null, MediaStore.Video.Media.DATE_ADDED + " DESC")?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
-            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
-            val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
-            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(idCol)
-                found += MadokaVideo(ContentUris.withAppendedId(collection, id), cursor.getString(nameCol) ?: "Video", cursor.getLong(durationCol), cursor.getLong(sizeCol))
+        val columns = arrayOf(
+            MediaStore.Video.Media._ID,
+            MediaStore.Video.Media.DISPLAY_NAME,
+            MediaStore.Video.Media.DURATION,
+            MediaStore.Video.Media.SIZE,
+            MediaStore.Video.Media.DATE_ADDED
+        )
+        runCatching {
+            context.contentResolver.query(
+                collection, columns, null, null,
+                if (sortNewest) MediaStore.Video.Media.DATE_ADDED + " DESC" else MediaStore.Video.Media.DATE_ADDED + " ASC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    found += MadokaVideo(
+                        ContentUris.withAppendedId(collection, id),
+                        cursor.getString(nameCol) ?: "Video",
+                        cursor.getLong(durationCol),
+                        cursor.getLong(sizeCol),
+                        cursor.getLong(dateCol)
+                    )
+                }
             }
         }
         videos = found
@@ -84,60 +132,130 @@ private fun MadokaRoot() {
         allowed = granted
         if (granted) scanVideos()
     }
-    LaunchedEffect(allowed) { if (allowed) scanVideos() }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val name = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "Video pilihan"
+            val item = MadokaVideo(uri, name, 0L, 0L)
+            videos = (videos.filterNot { it.uri == uri } + item)
+            selected = item
+        }
+    }
 
-    MaterialTheme(colorScheme = darkColorScheme(primary = MadokaOrange, secondary = MadokaOrange, background = MadokaBackground, surface = MadokaSurface)) {
+    LaunchedEffect(allowed, sortNewest) { if (allowed) scanVideos() }
+
+    MaterialTheme(colorScheme = darkColorScheme(
+        primary = MadokaOrange,
+        secondary = MadokaOrange,
+        background = MadokaBackground,
+        surface = MadokaSurface,
+        onPrimary = Color.Black
+    )) {
         Surface(Modifier.fillMaxSize(), color = MadokaBackground) {
-            if (selected != null) {
-                MadokaPlayer(video = selected!!, onBack = { selected = null })
-            } else {
-                Scaffold(
+            when {
+                selected != null -> MadokaPlayer(
+                    video = selected!!,
+                    cinematic = cinematic,
+                    blurAmount = blurAmount,
+                    keepScreenOn = keepScreenOn,
+                    onBack = { selected = null }
+                )
+                showSettings -> MadokaSettings(
+                    gridMode = gridMode,
+                    onGridChange = { gridMode = it; prefs.edit().putBoolean("grid", it).apply() },
+                    sortNewest = sortNewest,
+                    onSortChange = { sortNewest = it; prefs.edit().putBoolean("newest", it).apply() },
+                    cinematic = cinematic,
+                    onCinematicChange = { cinematic = it; prefs.edit().putBoolean("cinematic", it).apply() },
+                    blurAmount = blurAmount,
+                    onBlurChange = { blurAmount = it; prefs.edit().putFloat("blur", it).apply() },
+                    keepScreenOn = keepScreenOn,
+                    onKeepScreenChange = { keepScreenOn = it; prefs.edit().putBoolean("keep_screen", it).apply() },
+                    onBack = { showSettings = false }
+                )
+                else -> Scaffold(
                     containerColor = MadokaBackground,
                     topBar = {
                         TopAppBar(
-                            title = { Column {
-                                Text("Madoka", fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                                Text("Pemutar video", fontSize = 12.sp, color = Color.Gray)
-                            } },
-                            actions = { IconButton(onClick = { if (allowed) scanVideos() }) { Icon(Icons.Rounded.Refresh, "Muat ulang", tint = MadokaOrange) } },
-                            colors = TopAppBarDefaults.topAppBarColors(containerColor = MadokaBackground, titleContentColor = Color.White)
+                            title = {
+                                Column {
+                                    Text("Madoka", fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                                    Text("Pemutar video", fontSize = 12.sp, color = Color.Gray)
+                                }
+                            },
+                            actions = {
+                                IconButton(onClick = { filePicker.launch(arrayOf("video/*")) }) {
+                                    Icon(Icons.Rounded.Add, "Buka file", tint = MadokaOrange)
+                                }
+                                IconButton(onClick = { showSettings = true }) {
+                                    Icon(Icons.Rounded.Settings, "Pengaturan", tint = MadokaOrange)
+                                }
+                                IconButton(onClick = { if (allowed) scanVideos() }) {
+                                    Icon(Icons.Rounded.Refresh, "Muat ulang", tint = MadokaOrange)
+                                }
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = MadokaBackground,
+                                titleContentColor = Color.White
+                            )
                         )
                     }
                 ) { padding ->
                     Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(10.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Perpustakaan", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.weight(1f))
                             Text("${videos.size} video", color = Color.Gray, fontSize = 13.sp)
                         }
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = search,
+                            onValueChange = { search = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            placeholder = { Text("Cari video…") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MadokaOrange,
+                                unfocusedBorderColor = Color(0xFF343434),
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            )
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (sortNewest) "Terbaru" else "Terlama", color = Color.Gray, fontSize = 12.sp)
+                            Spacer(Modifier.weight(1f))
+                            IconButton(onClick = { gridMode = !gridMode; prefs.edit().putBoolean("grid", gridMode).apply() }) {
+                                Icon(if (gridMode) Icons.Rounded.ViewList else Icons.Rounded.GridView, "Ubah tampilan", tint = MadokaOrange)
+                            }
+                        }
+                        val filtered = videos.filter { it.name.contains(search, ignoreCase = true) }
                         when {
-                            !allowed -> MadokaEmpty("Akses video diperlukan", "Izinkan Madoka membaca video di perangkat.") { permissionLauncher.launch(videoPermission()) }
-                            videos.isEmpty() -> MadokaEmpty("Belum ada video", "Video lokal akan muncul di sini.") { scanVideos() }
-                            else -> LazyVerticalGrid(
+                            !allowed && videos.isEmpty() -> MadokaEmpty("Akses video diperlukan", "Izinkan Madoka membaca video di perangkat.") {
+                                permissionLauncher.launch(videoPermission())
+                            }
+                            filtered.isEmpty() -> MadokaEmpty(
+                                if (search.isBlank()) "Belum ada video" else "Video tidak ditemukan",
+                                if (search.isBlank()) "Pilih file video atau izinkan akses perpustakaan." else "Coba kata kunci lain."
+                            ) { if (search.isBlank()) filePicker.launch(arrayOf("video/*")) else search = "" }
+                            gridMode -> LazyVerticalGrid(
                                 columns = GridCells.Adaptive(148.dp),
-                                contentPadding = PaddingValues(bottom = 24.dp),
+                                contentPadding = PaddingValues(bottom = 28.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(videos, key = { it.uri.toString() }) { video ->
-                                    Column(
-                                        Modifier.clip(RoundedCornerShape(14.dp)).background(MadokaSurface)
-                                            .clickable { selected = video }.padding(10.dp)
-                                    ) {
-                                        Box(
-                                            Modifier.fillMaxWidth().height(94.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFF292421)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(Icons.Rounded.Movie, null, tint = MadokaOrange, modifier = Modifier.size(38.dp))
-                                            Text(formatTime(video.duration), Modifier.align(Alignment.BottomEnd).padding(5.dp)
-                                                .background(Color.Black, RoundedCornerShape(4.dp)).padding(4.dp), fontSize = 10.sp)
-                                        }
-                                        Spacer(Modifier.height(9.dp))
-                                        Text(video.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                        Text(formatSize(video.size), color = Color.Gray, fontSize = 11.sp)
-                                    }
+                                items(filtered, key = { it.uri.toString() }) { video ->
+                                    MadokaVideoCard(video) { selected = video }
+                                }
+                            }
+                            else -> LazyColumn(contentPadding = PaddingValues(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(filtered.size, key = { filtered[it].uri.toString() }) { index ->
+                                    MadokaVideoRow(filtered[index]) { selected = filtered[index] }
                                 }
                             }
                         }
@@ -145,6 +263,41 @@ private fun MadokaRoot() {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MadokaVideoCard(video: MadokaVideo, onClick: () -> Unit) {
+    Column(Modifier.clip(RoundedCornerShape(14.dp)).background(MadokaSurface).clickable(onClick = onClick).padding(10.dp)) {
+        Box(
+            Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFF292421)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.Movie, null, tint = MadokaOrange, modifier = Modifier.size(38.dp))
+            Text(formatTime(video.duration), Modifier.align(Alignment.BottomEnd).padding(5.dp)
+                .background(Color.Black.copy(alpha = .8f), RoundedCornerShape(4.dp)).padding(4.dp), fontSize = 10.sp)
+        }
+        Spacer(Modifier.height(9.dp))
+        Text(video.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(formatSize(video.size), color = Color.Gray, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun MadokaVideoRow(video: MadokaVideo, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MadokaSurface).clickable(onClick = onClick).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(64.dp, 48.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF292421)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Movie, null, tint = MadokaOrange)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(video.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+            Text("${formatTime(video.duration)}  ·  ${formatSize(video.size)}", color = Color.Gray, fontSize = 11.sp)
+        }
+        Icon(Icons.Rounded.PlayArrow, null, tint = MadokaOrange)
     }
 }
 
@@ -157,13 +310,87 @@ private fun MadokaEmpty(title: String, message: String, action: () -> Unit) {
         Spacer(Modifier.height(8.dp))
         Text(message, color = Color.Gray)
         Spacer(Modifier.height(18.dp))
-        Button(onClick = action, colors = ButtonDefaults.buttonColors(containerColor = MadokaOrange, contentColor = Color.Black)) { Text("Lanjutkan") }
+        Button(onClick = action, colors = ButtonDefaults.buttonColors(containerColor = MadokaOrange, contentColor = Color.Black)) {
+            Text("Pilih video")
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MadokaSettings(
+    gridMode: Boolean,
+    onGridChange: (Boolean) -> Unit,
+    sortNewest: Boolean,
+    onSortChange: (Boolean) -> Unit,
+    cinematic: Boolean,
+    onCinematicChange: (Boolean) -> Unit,
+    blurAmount: Float,
+    onBlurChange: (Float) -> Unit,
+    keepScreenOn: Boolean,
+    onKeepScreenChange: (Boolean) -> Unit,
+    onBack: () -> Unit
+) {
+    Scaffold(
+        containerColor = MadokaBackground,
+        topBar = {
+            TopAppBar(
+                title = { Text("Pengaturan", fontWeight = FontWeight.SemiBold) },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Kembali") } },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MadokaBackground, titleContentColor = Color.White)
+            )
+        }
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
+            Text("Perpustakaan", color = MadokaOrange, fontWeight = FontWeight.SemiBold)
+            SettingSwitch("Tampilan grid", "Tampilkan video dalam bentuk kartu", gridMode, onGridChange)
+            SettingSwitch("Urutan terbaru", "Video terbaru ditampilkan lebih dahulu", sortNewest, onSortChange)
+            Spacer(Modifier.height(16.dp))
+            Text("Pemutar", color = MadokaOrange, fontWeight = FontWeight.SemiBold)
+            SettingSwitch("Cinematic Lighting", "Gunakan warna video sebagai cahaya latar", cinematic, onCinematicChange)
+            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Intensitas blur", fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.weight(1f))
+                    Text("${blurAmount.toInt()} dp", color = Color.Gray)
+                }
+                Slider(value = blurAmount, onValueChange = onBlurChange, valueRange = 0f..60f, enabled = cinematic, colors = SliderDefaults.colors(thumbColor = MadokaOrange, activeTrackColor = MadokaOrange))
+                Text("Rentang 0–60 dp. Efek diterapkan pada cahaya latar, bukan pada gambar video.", color = Color.Gray, fontSize = 12.sp)
+            }
+            SettingSwitch("Layar tetap aktif", "Cegah layar mati saat video diputar", keepScreenOn, onKeepScreenChange)
+            Spacer(Modifier.height(20.dp))
+            Text("Tentang Madoka", color = MadokaOrange, fontWeight = FontWeight.SemiBold)
+            Text("Madoka 1.0.0 · Pemutar video Android", color = Color.Gray, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp))
+        }
     }
 }
 
 @Composable
-private fun MadokaPlayer(video: MadokaVideo, onBack: () -> Unit) {
+private fun SettingSwitch(title: String, description: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.Medium)
+            Text(description, color = Color.Gray, fontSize = 12.sp)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = MadokaOrange))
+    }
+}
+
+@Composable
+private fun MadokaPlayer(
+    video: MadokaVideo,
+    cinematic: Boolean,
+    blurAmount: Float,
+    keepScreenOn: Boolean,
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
+    val activity = context as? Activity
+    var speed by remember(video.uri) { mutableFloatStateOf(1f) }
+    var volumeBoost by remember(video.uri) { mutableFloatStateOf(1f) }
+    var showSpeed by remember { mutableStateOf(false) }
+    var showVolume by remember { mutableStateOf(false) }
+    var backdrop by remember(video.uri) { mutableStateOf<Bitmap?>(null) }
     val player = remember(video.uri) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(video.uri))
@@ -171,29 +398,127 @@ private fun MadokaPlayer(video: MadokaVideo, onBack: () -> Unit) {
             playWhenReady = true
         }
     }
-    DisposableEffect(player) { onDispose { player.release() } }
-    Column(Modifier.fillMaxSize().background(MadokaBackground)) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("‹", Modifier.clickable(onClick = onBack).padding(horizontal = 12.dp), fontSize = 32.sp, color = Color.White)
-            Text(video.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+
+    LaunchedEffect(video.uri) {
+        backdrop = withContext(Dispatchers.IO) {
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, video.uri)
+                    retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } finally {
+                    retriever.release()
+                }
+            }.getOrNull()
         }
-        AndroidView(
-            factory = { ctx -> PlayerView(ctx).apply {
-                this.player = player
-                useController = true
-                setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
-            } },
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+    }
+    DisposableEffect(player, keepScreenOn) {
+        if (keepScreenOn) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            player.release()
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(MadokaBackground)) {
+        if (cinematic && backdrop != null && blurAmount > 0f) {
+            androidx.compose.foundation.Image(
+                bitmap = backdrop!!.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier.fillMaxWidth().height(360.dp).align(Alignment.TopCenter)
+                    .blur(blurAmount.dp),
+                alpha = .48f
+            )
+            Box(Modifier.fillMaxWidth().height(390.dp).align(Alignment.TopCenter)
+                .background(MadokaBackground.copy(alpha = .38f)))
+        }
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Kembali", tint = Color.White) }
+                Text(video.name, Modifier.weight(1f), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                IconButton(onClick = { showSpeed = true }) { Icon(Icons.Rounded.Speed, "Kecepatan", tint = MadokaOrange) }
+            }
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        this.player = player
+                        useController = true
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                        setControllerAutoShow(true)
+                    }
+                },
+                update = { it.player = player },
+                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(video.name, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("Media3  ·  ${speed}×", color = Color.Gray, fontSize = 12.sp)
+                }
+                IconButton(onClick = { showVolume = true }) {
+                    Icon(Icons.Rounded.VolumeUp, "Audio boost", tint = MadokaOrange)
+                }
+            }
+            Text("Kecepatan dan penguatan audio dapat diubah selama pemutaran.", Modifier.padding(horizontal = 18.dp), color = Color.Gray, fontSize = 12.sp)
+        }
+    }
+
+    if (showSpeed) {
+        AlertDialog(
+            onDismissRequest = { showSpeed = false },
+            title = { Text("Kecepatan pemutaran") },
+            text = {
+                Column {
+                    listOf(.5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { value ->
+                        TextButton(onClick = {
+                            speed = value
+                            player.playbackParameters = PlaybackParameters(value)
+                            showSpeed = false
+                        }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (speed == value) "✓  ${value}×" else "${value}×", color = if (speed == value) MadokaOrange else Color.White)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSpeed = false }) { Text("Tutup") } }
         )
-        Spacer(Modifier.height(16.dp))
-        Text(video.name, Modifier.padding(horizontal = 18.dp), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-        Text("Pemutaran lokal · Media3", Modifier.padding(18.dp), color = Color.Gray, fontSize = 12.sp)
+    }
+    if (showVolume) {
+        AlertDialog(
+            onDismissRequest = { showVolume = false },
+            title = { Text("Audio boost") },
+            text = {
+                Column {
+                    Text("${(volumeBoost * 100).toInt()}%", color = Color.Gray)
+                    Slider(
+                        value = volumeBoost,
+                        onValueChange = {
+                            volumeBoost = it
+                            player.volume = it
+                        },
+                        valueRange = 0f..2f,
+                        colors = SliderDefaults.colors(thumbColor = MadokaOrange, activeTrackColor = MadokaOrange)
+                    )
+                    Text("100% adalah volume normal. Penguatan di atas 100% dapat membuat audio pecah.", color = Color.Gray, fontSize = 12.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showVolume = false }) { Text("Selesai") } },
+            dismissButton = { TextButton(onClick = { volumeBoost = 1f; player.volume = 1f; showVolume = false }) { Text("Reset") } }
+        )
     }
 }
 
 private fun formatTime(ms: Long): String {
+    if (ms <= 0L) return "--:--"
     val seconds = ms / 1000
-    return "%d:%02d".format(seconds / 60, seconds % 60)
+    val hours = seconds / 3600
+    val minutes = (seconds % 3600) / 60
+    val remainder = seconds % 60
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, remainder) else "%d:%02d".format(minutes, remainder)
 }
-private fun formatSize(bytes: Long): String =
-    if (bytes >= 1_000_000_000) "%.1f GB".format(bytes / 1_000_000_000.0) else "%.0f MB".format(bytes / 1_000_000.0)
+
+private fun formatSize(bytes: Long): String = when {
+    bytes <= 0L -> "Ukuran tidak diketahui"
+    bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1_000_000_000.0)
+    else -> "%.0f MB".format(bytes / 1_000_000.0)
+}
