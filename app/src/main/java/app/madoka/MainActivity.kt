@@ -1,3 +1,15 @@
+/*
+ * Madoka — Android video player
+ * Copyright (C) 2026 wdysln9-ux
+ * Modified on 2026-12-07.
+ *
+ * This program is free software: you can redistribute it and/or modify it under
+ * the terms of the GNU General Public License as published by the Free Software
+ * Foundation, either version 3 of the License, or (at your option) any later version.
+ * This program is distributed WITHOUT ANY WARRANTY; without even the implied
+ * warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+ * See the LICENSE file for details.
+ */
 package app.madoka
 
 import android.Manifest
@@ -335,6 +347,7 @@ private fun MadokaSettings(
     onKeepScreenChange: (Boolean) -> Unit,
     onBack: () -> Unit
 ) {
+    var showLegal by remember { mutableStateOf(false) }
     Scaffold(
         containerColor = MadokaBackground,
         topBar = {
@@ -366,6 +379,22 @@ private fun MadokaSettings(
             Text("Tentang Madoka", color = MadokaOrange, fontWeight = FontWeight.SemiBold)
             Text("Madoka 1.0.0 · Pemutar video Android", color = Color.Gray, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp))
         }
+    }
+    if (showLegal) {
+        AlertDialog(
+            onDismissRequest = { showLegal = false },
+            title = { Text("Lisensi perangkat lunak") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Madoka · Hak cipta © 2026 wdysln9-ux.")
+                    Text("Madoka didistribusikan berdasarkan GNU General Public License versi 3 atau versi lebih baru (GPL-3.0-or-later).")
+                    Text("Kamu berhak membagikan dan mengubah aplikasi ini sesuai ketentuan GPL. Kode sumber tersedia di github.com/wdysln9-ux/Madoka.")
+                    Text("Aplikasi ini disediakan TANPA GARANSI, sejauh diizinkan oleh hukum yang berlaku.")
+                    Text("Salinan lisensi lengkap tersedia pada berkas LICENSE di repositori. Pemberitahuan komponen pihak ketiga tersedia pada THIRD_PARTY_NOTICES.md.")
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLegal = false }) { Text("Tutup") } }
+        )
     }
 }
 
