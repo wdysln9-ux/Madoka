@@ -23,7 +23,10 @@ import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -59,10 +62,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import io.github.yuroyami.libmpv.addStreamProtocol
-import io.github.yuroyami.libmpv.stream.ContentResolverStreamProvider
-import io.github.yuroyami.libmpv.view.MpvOptions
-import io.github.yuroyami.libmpv.view.MpvView
+import dev.jdtech.mpv.MPVLib
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -427,7 +427,8 @@ private fun MadokaPlayer(
     var showSpeed by remember { mutableStateOf(false) }
     var showVolume by remember { mutableStateOf(false) }
     var engine by remember(video.uri) { mutableStateOf("Media3") }
-    var mpvView by remember(video.uri) { mutableStateOf<MpvView?>(null) }
+    var mpvView by remember(video.uri) { mutableStateOf<MadokaMpvView?>(null) }
+    var audioBoost by remember(video.uri) { mutableFloatStateOf(1f) }
     var backdrop by remember(video.uri) { mutableStateOf<Bitmap?>(null) }
     val player = remember(video.uri) {
         ExoPlayer.Builder(context).build().apply {
@@ -459,26 +460,13 @@ private fun MadokaPlayer(
         if (engine == "mpv") player.pause()
     }
     LaunchedEffect(engine, speed, mpvView) {
-        if (engine == "mpv") mpvView?.speed = speed.toDouble()
+        if (engine == "mpv") mpvView?.setSpeed(speed)
     }
     LaunchedEffect(engine, audioBoost, mpvView) {
-        if (engine == "mpv") mpvView?.volume = audioBoost.toDouble() * 100.0
+        if (engine == "mpv") mpvView?.setAudioBoost(audioBoost)
     }
-    LaunchedEffect(mpvView, engine, video.uri) {
-        val view = mpvView
-        if (engine == "mpv" && view != null) {
-            runCatching {
-                val prepared = withContext(Dispatchers.IO) { view.prepare(MpvOptions()) }
-                view.attach(prepared)
-                view.mpv?.addStreamProtocol("content", ContentResolverStreamProvider(context))
-                view.playFile(video.uri.toString())
-                view.speed = speed.toDouble()
-                view.volume = audioBoost.toDouble() * 100.0
-            }
-        }
-    }
-    DisposableEffect(mpvView) {
-        onDispose { mpvView?.destroy() }
+    DisposableEffect(video.uri) {
+        onDispose { mpvView?.release() }
     }
     DisposableEffect(player) {
         onDispose {
@@ -486,7 +474,6 @@ private fun MadokaPlayer(
             player.release()
         }
     }
-    var audioBoost by remember(video.uri) { mutableFloatStateOf(1f) }
     var loudness by remember(player) { mutableStateOf<LoudnessEnhancer?>(null) }
     DisposableEffect(player) {
         val listener = object : androidx.media3.common.Player.Listener {
@@ -557,8 +544,18 @@ private fun MadokaPlayer(
                 )
             } else {
                 AndroidView(
-                    factory = { ctx -> MpvView(ctx).also { mpvView = it } },
-                    update = { if (mpvView !== it) mpvView = it },
+                    factory = { ctx ->
+                        MadokaMpvView(ctx, video.uri, speed, audioBoost).also { mpvView = it }
+                    },
+                    update = {
+                        it.setSpeed(speed)
+                        it.setAudioBoost(audioBoost)
+                        if (mpvView !== it) mpvView = it
+                    },
+                    onRelease = {
+                        it.release()
+                        if (mpvView === it) mpvView = null
+                    },
                     modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)
                 )
             }
@@ -585,7 +582,7 @@ private fun MadokaPlayer(
                         TextButton(onClick = {
                             speed = value
                             player.playbackParameters = PlaybackParameters(value)
-                            mpvView?.speed = value.toDouble()
+                            mpvView?.setSpeed(value)
                             showSpeed = false
                         }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (speed == value) "✓  ${value}×" else "${value}×", color = if (speed == value) MadokaOrange else Color.White)
@@ -608,7 +605,7 @@ private fun MadokaPlayer(
                         onValueChange = {
                             audioBoost = it
                             loudness?.setTargetGain(((it - 1f) * 600f).toInt())
-                            if (engine == "mpv") mpvView?.volume = it.toDouble() * 100.0
+                            if (engine == "mpv") mpvView?.setAudioBoost(it)
                         },
                         valueRange = 0f..2f,
                         colors = SliderDefaults.colors(thumbColor = MadokaOrange, activeTrackColor = MadokaOrange)
@@ -619,6 +616,91 @@ private fun MadokaPlayer(
             confirmButton = { TextButton(onClick = { showVolume = false }) { Text("Selesai") } },
             dismissButton = { TextButton(onClick = { audioBoost = 1f; loudness?.setTargetGain(0); showVolume = false }) { Text("Reset") } }
         )
+    }
+}
+
+/**
+ * Surface-backed libmpv host. A file descriptor is kept alive for the entire
+ * playback session so SAF and MediaStore content:// URIs remain readable.
+ */
+private class MadokaMpvView(
+    context: Context,
+    private val mediaUri: Uri,
+    initialSpeed: Float,
+    initialAudioBoost: Float
+) : SurfaceView(context), SurfaceHolder.Callback {
+    private var mpv: MPVLib? = null
+    private var descriptor: ParcelFileDescriptor? = null
+    private var surfaceAttached = false
+    private var released = false
+    private var speed = initialSpeed
+    private var audioBoost = initialAudioBoost
+
+    init {
+        setBackgroundColor(android.graphics.Color.BLACK)
+        holder.addCallback(this)
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        if (released) return
+        runCatching {
+            val instance = mpv ?: (MPVLib.create(context)
+                ?: error("libmpv could not be created")).also { created ->
+                created.setOptionString("vo", "gpu")
+                created.setOptionString("gpu-context", "android")
+                created.setOptionString("hwdec", "mediacodec-copy")
+                created.setOptionString("sub-auto", "all")
+                created.setOptionString("keep-open", "yes")
+                created.setOptionString("config", "no")
+                created.setOptionString("terminal", "no")
+                created.init()
+                mpv = created
+            }
+
+            instance.attachSurface(holder.surface)
+            surfaceAttached = true
+
+            val fd = descriptor ?: (context.contentResolver.openFileDescriptor(mediaUri, "r")
+                ?: error("Cannot open selected video")).also { descriptor = it }
+            instance.command(arrayOf("loadfile", "/proc/self/fd/${fd.fd}", "replace"))
+            instance.setPropertyDouble("speed", speed.toDouble())
+            instance.setPropertyDouble("volume", audioBoost.toDouble() * 100.0)
+        }.onFailure {
+            android.util.Log.e("Madoka", "libmpv failed to start playback", it)
+        }
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        if (surfaceAttached) {
+            runCatching { mpv?.detachSurface() }
+            surfaceAttached = false
+        }
+    }
+
+    fun setSpeed(value: Float) {
+        speed = value
+        runCatching { mpv?.setPropertyDouble("speed", value.toDouble()) }
+    }
+
+    fun setAudioBoost(value: Float) {
+        audioBoost = value
+        runCatching { mpv?.setPropertyDouble("volume", value.toDouble() * 100.0) }
+    }
+
+    fun release() {
+        if (released) return
+        released = true
+        holder.removeCallback(this)
+        if (surfaceAttached) {
+            runCatching { mpv?.detachSurface() }
+            surfaceAttached = false
+        }
+        runCatching { mpv?.destroy() }
+        mpv = null
+        runCatching { descriptor?.close() }
+        descriptor = null
     }
 }
 
