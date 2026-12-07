@@ -21,5 +21,6 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
+    implementation("io.github.yuroyami:libmpv-kmp-view:0.4.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
