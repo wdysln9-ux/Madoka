@@ -1,37 +1,39 @@
 # Madoka
 
-Madoka is an Android video player built with Kotlin, Jetpack Compose, AndroidX Media3 and libmpv.
+Madoka is an Android video player built with Kotlin, Jetpack Compose, AndroidX Media3 and native libmpv.
 
 ## Build APKs
 
-Open **Actions → Android APK → Run workflow**. The workflow builds two separate APK artifacts:
+Open **Actions → Android APK → Run workflow**. The workflow produces two separate APK artifacts:
 - `Madoka-armeabi-v7a-debug.apk`
 - `Madoka-arm64-v8a-debug.apk`
 
-There is no universal APK. Builds use Java 17 and target Android API 36.
+There is no universal APK. Builds use Java 17. The app's minimum Android version is Android 8.0 (API 26), required by the bundled libmpv Android library.
 
-## Included features
+## Features
 
-- Local video library through MediaStore, with runtime permission handling.
-- Open individual video files through Android's document picker, retaining read access.
+- Local video library through MediaStore with runtime permission handling.
+- Open individual video files through Android's document picker and retain read access.
 - Search, grid/list layouts, and newest/oldest sorting.
-- Two playback engines selectable in the player: **Media3/ExoPlayer** and **libmpv**.
-- libmpv bundles FFmpeg and libass subtitle rendering, with MediaCodec hardware decoding where supported.
+- Two selectable playback engines: **Media3/ExoPlayer** and **libmpv**.
+- libmpv playback using the upstream Android MPVLib AAR, with FFmpeg decoding and libass subtitle rendering.
+- Hardware decoding through MediaCodec where supported by the device.
 - Playback speed control (0.5×–2×) on both engines.
-- Audio boost on Media3 and volume amplification on mpv.
+- Audio amplification on both engines.
 - Cinematic Lighting backdrop generated from a still frame, with adjustable blur from 0–60 dp.
 - Keep-screen-awake setting.
 
 ## Licensing
 
-Madoka is distributed under **GNU GPL-3.0-or-later** because the Android libmpv native bundle combines mpv and FFmpeg configured with GPL components. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Madoka is distributed under **GNU GPL-3.0-or-later** because it includes the Android libmpv native binary, which combines mpv with FFmpeg built with GPL components. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-The libmpv Kotlin wrapper/JNI source is Apache-2.0, and its upstream project includes additional third-party components with their own licenses. Their notices are reproduced in `THIRD_PARTY_NOTICES.md`. Upstream project: https://github.com/yuroyami/libmpv-kotlin-multiplatform
+The dependency is `dev.jdtech.mpv:libmpv:1.1.0`, from https://github.com/jarnedemeulemeester/libmpv-android. The upstream repository's wrapper and JNI source are MIT-licensed; the bundled native libraries have their own licenses, and the combined AAR is GPL-3.0-or-later. The upstream v1.1.0 release includes its corresponding source archives.
 
-The corresponding source for Madoka is this public repository. Upstream native dependency source archives are published alongside the binaries in the libmpv project's GitHub releases.
+The corresponding source for Madoka is this public repository. The full corresponding source and license information for the bundled native dependency are linked in the third-party notices.
 
 ## Known limitations
 
-- The selected Android document provider may expose a pipe rather than a seekable file. libmpv can play these as a stream, but seeking depends on the provider.
-- Actual playback compatibility and performance still need testing on physical devices for both ABIs.
-- Advanced gesture controls, external subtitle file selection, subtitle styling UI, and a dedicated folder browser are not yet implemented.
+- libmpv opens selected Android content URIs through a retained file descriptor. Providers that expose non-seekable streams may limit seeking.
+- Hardware decoding depends on device codec support and may fall back to software decoding.
+- Playback compatibility and performance still need physical-device testing on both ABIs.
+- Advanced gesture controls, external subtitle-file selection, subtitle styling UI, and a dedicated folder browser are not implemented yet.
