@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -137,8 +138,7 @@ private fun MadokaRoot() {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val name = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "Video pilihan"
-            val item = MadokaVideo(uri, name, 0L, 0L)
+            val item = withContext(Dispatchers.IO) { readVideoMetadata(context, uri) }
             videos = (videos.filterNot { it.uri == uri } + item)
             selected = item
         }
@@ -387,7 +387,7 @@ private fun MadokaPlayer(
     val context = LocalContext.current
     val activity = context as? Activity
     var speed by remember(video.uri) { mutableFloatStateOf(1f) }
-    var volumeBoost by remember(video.uri) { mutableFloatStateOf(1f) }
+    
     var showSpeed by remember { mutableStateOf(false) }
     var showVolume by remember { mutableStateOf(false) }
     var backdrop by remember(video.uri) { mutableStateOf<Bitmap?>(null) }
@@ -412,11 +412,32 @@ private fun MadokaPlayer(
             }.getOrNull()
         }
     }
-    DisposableEffect(player, keepScreenOn) {
+    LaunchedEffect(keepScreenOn) {
         if (keepScreenOn) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    DisposableEffect(player) {
         onDispose {
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             player.release()
+        }
+    }
+    var audioBoost by remember(video.uri) { mutableFloatStateOf(1f) }
+    var loudness by remember(player) { mutableStateOf<LoudnessEnhancer?>(null) }
+    DisposableEffect(player) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                loudness?.release()
+                loudness = if (audioSessionId != 0) runCatching {
+                    LoudnessEnhancer(audioSessionId).apply { enabled = true }
+                }.getOrNull() else null
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            loudness?.release()
+            loudness = null
         }
     }
 
@@ -491,10 +512,10 @@ private fun MadokaPlayer(
                 Column {
                     Text("${(volumeBoost * 100).toInt()}%", color = Color.Gray)
                     Slider(
-                        value = volumeBoost,
+                        value = audioBoost,
                         onValueChange = {
-                            volumeBoost = it
-                            player.volume = it
+                            audioBoost = it
+                            loudness?.setTargetGain(((it - 1f) * 600f).toInt())
                         },
                         valueRange = 0f..2f,
                         colors = SliderDefaults.colors(thumbColor = MadokaOrange, activeTrackColor = MadokaOrange)
@@ -503,9 +524,32 @@ private fun MadokaPlayer(
                 }
             },
             confirmButton = { TextButton(onClick = { showVolume = false }) { Text("Selesai") } },
-            dismissButton = { TextButton(onClick = { volumeBoost = 1f; player.volume = 1f; showVolume = false }) { Text("Reset") } }
+            dismissButton = { TextButton(onClick = { audioBoost = 1f; loudness?.setTargetGain(0); showVolume = false }) { Text("Reset") } }
         )
     }
+}
+
+private fun readVideoMetadata(context: Context, uri: Uri): MadokaVideo {
+    var name = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "Video pilihan"
+    var size = 0L
+    var duration = 0L
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.Video.VideoColumns.DURATION
+        ), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeIndex = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val durationIndex = cursor.getColumnIndex(MediaStore.Video.VideoColumns.DURATION)
+                if (nameIndex >= 0) name = cursor.getString(nameIndex) ?: name
+                if (sizeIndex >= 0) size = cursor.getLong(sizeIndex)
+                if (durationIndex >= 0) duration = cursor.getLong(durationIndex)
+            }
+        }
+    }
+    return MadokaVideo(uri, name, duration, size)
 }
 
 private fun formatTime(ms: Long): String {
