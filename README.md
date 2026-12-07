@@ -27,7 +27,7 @@ There is no universal APK. Builds use Java 17. The app's minimum Android version
 
 Madoka is distributed under **GNU GPL-3.0-or-later** because it includes the Android libmpv native binary, which combines mpv with FFmpeg built with GPL components. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-The dependency is `dev.jdtech.mpv:libmpv:1.1.0`, from https://github.com/jarnedemeulemeester/libmpv-android. The upstream repository's wrapper and JNI source are MIT-licensed; the bundled native libraries have their own licenses, and the combined AAR is GPL-3.0-or-later. The upstream v1.1.0 release includes its corresponding source archives.
+The dependency is `dev.jdtech.mpv:libmpv:1.0.0`, from https://github.com/jarnedemeulemeester/libmpv-android. The upstream repository's wrapper and JNI source are MIT-licensed; the bundled native libraries have their own licenses, and the combined AAR is GPL-3.0-or-later. The upstream v1.0.0 release includes its corresponding source archives.
 
 The corresponding source for Madoka is this public repository. The full corresponding source and license information for the bundled native dependency are linked in the third-party notices.
 
